@@ -64,19 +64,6 @@ internal object ParameterLinkVectors {
         if (option is JsonNull) null else option.jsonObject.getValue("payloadKeys").jsonArray.map { it.jsonPrimitive.content }
 }
 
-/** The resolve request for [lookup], written out: every byte outside `A-Z a-z 0-9 - . _ ~` as `%XX`. */
-internal fun resolveRequestUrl(lookup: String): String = "$API/v1/public/resolve?url=" + buildString {
-    for (byte in lookup.encodeToByteArray()) {
-        val code = byte.toInt() and 0xff
-        val char = code.toChar()
-        if (char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char in "-._~") {
-            append(char)
-        } else {
-            append('%').append("0123456789ABCDEF"[code shr 4]).append("0123456789ABCDEF"[code and 0x0f])
-        }
-    }
-}
-
 @OptIn(ExperimentalCoroutinesApi::class)
 class ParameterLinksVectorTest {
     private fun option(keys: List<String>?): ParameterLinks? = keys?.let(::ParameterLinks)
@@ -97,11 +84,7 @@ class ParameterLinksVectorTest {
             if (lookup != null) {
                 val link = sdk.resolve(case.url)
                 assertEquals(case.url, link.url, name)
-                val request = api.resolves.single()
-                assertEquals("GET", request.method, name)
-                assertEquals(resolveRequestUrl(lookup), request.url, name)
-                assertEquals(mapOf("Accept" to "application/json"), request.headers, name)
-                assertNull(request.body, name)
+                assertResolveRequest(lookup, api.resolves.single(), name)
             } else {
                 val error = assertFailsWith<UnsupportedLinkException>(name) { sdk.resolve(case.url) }
                 assertEquals(case.url, error.url, name)
@@ -125,7 +108,8 @@ class ParameterLinksVectorTest {
             assertEquals(lookup != null, flow.handleLink(case.url), name)
             flow.start()
             advanceUntilIdle()
-            assertEquals(listOfNotNull(lookup?.let(::resolveRequestUrl)), flowApi.resolves.map { it.url }, name)
+            assertEquals(listOfNotNull(lookup), flowApi.resolves.map { it.lookup }, name)
+            if (lookup != null) assertResolveRequest(lookup, flowApi.resolves.single(), name)
             assertEquals(if (lookup == null) emptyList() else listOf(case.url), received.map { it.url }, name)
             assertEquals(emptyList(), errors, name)
             flow.dispose()
@@ -280,10 +264,7 @@ class ParameterLinksTest {
         assertEquals("lnk_paths_app_1", link.linkId)
         assertEquals(LinkCampaign(source = "service"), link.campaign)
         assertFalse(link.isDeferred)
-        assertEquals(
-            resolveRequestUrl("https://$HOST/product/42?id=7&lang=uk&utm_source=tapped"),
-            api.resolves.single().url,
-        )
+        assertResolveRequest("https://$HOST/product/42?id=7&lang=uk&utm_source=tapped", api.resolves.single())
 
         val resolved = sdk.resolve(tapped)
         assertEquals("/catalog/item", resolved.routePath)
@@ -325,15 +306,16 @@ class ParameterLinksTest {
         val link = sdk(api, parameterLinks = keys).resolve(tapped)
         assertEquals("/product/42", link.routePath)
         assertEquals(tapped, link.url)
-        val sent = api.resolves.single().url
-        assertEquals(
-            resolveRequestUrl(
-                "https://$HOST/?link=https%3A%2F%2Fshop.example.com%2Fproduct%2F42%3Fid%3D7" +
-                    "&apn=com.example.app&ibi=com.example.App&utm_medium=email",
-            ),
-            sent,
+        val request = api.resolves.single()
+        assertResolveRequest(
+            "https://$HOST/?link=https%3A%2F%2Fshop.example.com%2Fproduct%2F42%3Fid%3D7" +
+                "&apn=com.example.app&ibi=com.example.App&utm_medium=email",
+            request,
         )
-        for (leaked in listOf("token", "secret", "top", "afl", "Title")) assertFalse(leaked in sent, leaked)
+        for (leaked in listOf("token", "secret", "top", "afl", "Title")) {
+            assertFalse(leaked in request.url, leaked)
+            assertFalse(leaked in request.body!!, leaked)
+        }
     }
 
     @Test
@@ -385,7 +367,7 @@ class ParameterLinksTest {
         source.emit("https://$HOST/product/42?id=7&x=2")
         advanceUntilIdle()
         assertEquals(2, received.size)
-        assertEquals(setOf(resolveRequestUrl("https://$HOST/product/42?id=7")), api.resolves.map { it.url }.toSet())
+        assertEquals(setOf("https://$HOST/product/42?id=7"), api.resolves.map { it.lookup }.toSet())
         assertEquals(2, api.resolves.size)
         sdk.dispose()
     }

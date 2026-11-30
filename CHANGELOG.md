@@ -1,3 +1,21 @@
+## 0.7.0
+
+- Resolving is sent as `POST {apiBaseUrl}/v1/public/resolve` with the link in a JSON body,
+  `{"url":"<lookup>"}` (`Content-Type` and `Accept` are `application/json`), never in the request
+  URL: the request has no query string at all. URLs end up in proxy and platform logs, request
+  bodies do not, and a link can carry a secret in its path (a photo gallery's access token in
+  `/g/<token>`). There is no fallback to `GET`. The same on every target.
+- Needs the Strybok API of 2026-11-30 or later; api.strybok.com has it. A custom `HttpTransport`,
+  a test fake or a proxy in front of `apiBaseUrl` that recognised resolving by `GET` has to take
+  this `POST` instead.
+- Nothing else changes: the lookup is computed as before (the shared test vectors pass
+  unchanged), and so are the timeout and retries (every attempt sends the same body), how
+  answers and errors map to results, deferred links and `app_open` events. No change to the SDK's
+  public API.
+- Covered by unit tests on virtual time (JVM, Android host, iOS simulator) and by the built-in
+  transports against a local server (JVM, iOS simulator). Never run on a device or against the
+  production API.
+
 ## 0.6.0
 
 - Deferred links of links without an API call (decision 0045). The service now offers deferred

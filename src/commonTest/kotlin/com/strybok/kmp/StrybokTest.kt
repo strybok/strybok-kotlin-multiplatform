@@ -1,5 +1,6 @@
 package com.strybok.kmp
 
+import com.strybok.kmp.internal.resolveBody
 import com.strybok.kmp.testing.FakeLinkSource
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
@@ -24,6 +25,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -54,14 +57,12 @@ class StrybokTest {
         assertEquals("https://MY-APP.strybok.link/invite777?token=secret#f", link.url)
 
         val request = api.resolves.single()
-        assertEquals("GET", request.method)
-        assertEquals(
-            "https://api.strybok.com/v1/public/resolve?url=https%3A%2F%2Fmy-app.strybok.link%2Finvite777",
-            request.url,
-        )
-        assertEquals(mapOf("Accept" to "application/json"), request.headers)
-        assertNull(request.body)
+        assertEquals("POST", request.method)
+        assertEquals("https://api.strybok.com/v1/public/resolve", request.url)
+        assertEquals(mapOf("Content-Type" to "application/json", "Accept" to "application/json"), request.headers)
+        assertEquals("""{"url":"https://my-app.strybok.link/invite777"}""", request.body)
         assertFalse("secret" in request.url)
+        assertFalse("secret" in request.body!!)
         assertTrue(api.events.isEmpty(), "explicit resolution is not an app open")
     }
 
@@ -69,7 +70,48 @@ class StrybokTest {
     fun keepsAPathPrefixOfTheApiBaseUrl() = runTest {
         val api = FakeApi()
         sdk(api, apiBaseUrl = "https://example.com/strybok/").resolve(INVITE)
-        assertTrue(api.resolves.single().url.startsWith("https://example.com/strybok/v1/public/resolve?url="))
+        assertEquals("https://example.com/strybok/v1/public/resolve", api.resolves.single().url)
+    }
+
+    @Test
+    fun theLinkTravelsInThePostBodyNeverInTheRequestUrl() = runTest {
+        // Every first attempt fails with a 503: the retry must send the very same request.
+        var attempts = 0
+        val api = FakeApi { if (++attempts % 2 == 1) HttpResponse(503, "") else ok() }
+        val sdk = sdk(api, parameterLinks = ParameterLinks(listOf("id")))
+        for ((tapped, lookup) in listOf(
+            // A photo gallery's access token in the path: why the link must stay out of the URL.
+            "https://$HOST/g/Gx7Q2pTokenOfTheGallery?id=7&secret=x#top" to "https://$HOST/g/Gx7Q2pTokenOfTheGallery?id=7",
+            "$INVITE?utm_source=instagram&token=secret" to "$INVITE?utm_source=instagram",
+            "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp%3Fid%3D7&apn=com.example.app" to
+                "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp%3Fid%3D7&apn=com.example.app",
+        )) {
+            api.resolves.clear()
+            assertEquals("/invite/abc123", sdk.resolve(tapped).routePath, tapped)
+            assertEquals(2, api.resolves.size, tapped)
+            for (request in api.resolves) {
+                assertEquals("$API/v1/public/resolve", request.url, tapped)
+                assertFalse('?' in request.url, tapped)
+                for (part in listOf(lookup, HOST, "Gx7Q2p", "invite777", "example.com", "utm_source")) {
+                    assertFalse(part in request.url, "$tapped: $part")
+                }
+                assertEquals("POST", request.method, tapped)
+                assertEquals("""{"url":"$lookup"}""", request.body, tapped)
+                assertEquals(setOf("url"), request.json.keys, tapped)
+                assertEquals(lookup, request.json.getValue("url").jsonPrimitive.content, tapped)
+            }
+        }
+        sdk.dispose()
+    }
+
+    @Test
+    fun theResolveBodyIsJson() {
+        assertEquals("""{"url":"https://$HOST/invite777"}""", resolveBody("https://$HOST/invite777"))
+        // A lookup never holds these, but they are escaped all the same.
+        val odd = "a\"b\\c\n\u0001/é"
+        val parsed = Json.parseToJsonElement(resolveBody(odd)).jsonObject
+        assertEquals(setOf("url"), parsed.keys)
+        assertEquals(odd, parsed.getValue("url").jsonPrimitive.content)
     }
 
     @Test
@@ -258,7 +300,7 @@ class StrybokTest {
             assertEquals(API, sdk.apiBaseUrl)
             sdk.dispose()
         }
-        assertEquals("0.6.0", STRYBOK_SDK_VERSION)
+        assertEquals("0.7.0", STRYBOK_SDK_VERSION)
     }
 
     // --- cold start ------------------------------------------------------------------------
@@ -398,7 +440,7 @@ class StrybokTest {
     @Test
     fun deliversEachForegroundLinkExactlyOnce() = runTest {
         val api = FakeApi { request ->
-            val slug = request.url.substringAfterLast("%2F")
+            val slug = request.lookup.substringAfterLast('/')
             ok(route = "/p/$slug", linkId = "link_$slug")
         }
         val source = FakeLinkSource()
@@ -505,7 +547,7 @@ class StrybokTest {
 
     @Test
     fun aCancelledListenerLeavesUnconsumedLinksForTheNextOne() = runTest {
-        val api = FakeApi { request -> ok(route = "/p/" + request.url.substringAfterLast("%2F")) }
+        val api = FakeApi { request -> ok(route = "/p/" + request.lookup.substringAfterLast('/')) }
         val source = FakeLinkSource()
         val sdk = sdk(api, source = source)
         sdk.start()
@@ -637,7 +679,7 @@ class StrybokTest {
         assertEquals(setOf("eventId", "linkId", "type", "platform", "sdkVersion"), event.keys)
         assertEquals("app_open", event.getValue("type").jsonPrimitive.content)
         assertEquals("link_1", event.getValue("linkId").jsonPrimitive.content)
-        assertEquals("0.6.0", event.getValue("sdkVersion").jsonPrimitive.content)
+        assertEquals("0.7.0", event.getValue("sdkVersion").jsonPrimitive.content)
         assertTrue(event.getValue("platform").jsonPrimitive.content in setOf("ios", "android", "unknown"))
         assertEquals(EXPECTED_PLATFORM, event.getValue("platform").jsonPrimitive.content)
         val eventId = event.getValue("eventId").jsonPrimitive.content

@@ -3,6 +3,7 @@ package com.strybok.kmp
 import com.strybok.kmp.internal.Attestor
 import com.strybok.kmp.internal.DeferredSetup
 import com.strybok.kmp.testing.FakeLinkSource
+import kotlin.test.assertEquals
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -15,6 +16,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 const val HOST = "my-app.strybok.link"
 const val API = "https://api.strybok.com"
@@ -31,6 +33,27 @@ fun created(status: Int = 201, slug: String = "Ab3dE9x"): HttpResponse = HttpRes
     status,
     """{"linkId":"link_9","url":"https://$HOST/$slug","slug":"$slug","routePath":"/product/42"}""",
 )
+
+/** Every resolve request goes to this URL: the link is in the body, never in the URL. */
+const val RESOLVE_URL = "$API/v1/public/resolve"
+
+/** The lookup a resolve request sends: the `url` of its JSON body, which has no other key. */
+val HttpRequest.lookup: String
+    get() {
+        val body = json
+        assertEquals(setOf("url"), body.keys, "the keys of a resolve body")
+        return body.getValue("url").jsonPrimitive.content
+    }
+
+/** Asserts that [request] is the resolve request for [lookup]: a POST of `{"url":…}`, no query. */
+fun assertResolveRequest(lookup: String, request: HttpRequest, message: String = lookup) {
+    assertEquals("POST", request.method, message)
+    assertEquals(RESOLVE_URL, request.url, message)
+    assertEquals(mapOf("Content-Type" to "application/json", "Accept" to "application/json"), request.headers, message)
+    // A lookup has no character that JSON escapes, so the body is exactly this text.
+    assertEquals("""{"url":"$lookup"}""", request.body, message)
+    assertEquals(lookup, request.lookup, message)
+}
 
 /** Records requests and answers resolve calls with [onResolve] and create-link calls with [onCreate]. */
 class FakeApi(var onResolve: (suspend (HttpRequest) -> HttpResponse)? = null) : HttpTransport {

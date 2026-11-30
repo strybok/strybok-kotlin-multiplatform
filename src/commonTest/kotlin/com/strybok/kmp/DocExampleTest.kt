@@ -17,7 +17,7 @@ class DocExampleTest {
             allowedHosts = setOf("my-app.strybok.link"),
             linkSource = source,
             transport = { request ->
-                if (request.method == "GET") {
+                if (request.url.endsWith("/v1/public/resolve")) {
                     HttpResponse(200, """{"linkId":"l1","appId":"a1","routePath":"/invite/abc123"}""")
                 } else {
                     HttpResponse(202, "")

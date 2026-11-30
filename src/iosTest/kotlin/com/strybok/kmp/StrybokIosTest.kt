@@ -76,13 +76,12 @@ class StrybokIosTest {
         advanceUntilIdle()
 
         assertEquals(listOf(path, long), received.map { it.url })
-        assertEquals(
-            listOf(
-                resolveRequestUrl("https://$HOST/product/42?id=7"),
-                resolveRequestUrl("https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp%3Fid%3D7&apn=com.example.app"),
-            ),
-            api.resolves.map { it.url },
+        val lookups = listOf(
+            "https://$HOST/product/42?id=7",
+            "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp%3Fid%3D7&apn=com.example.app",
         )
+        assertEquals(lookups, api.resolves.map { it.lookup })
+        lookups.zip(api.resolves).forEach { (lookup, request) -> assertResolveRequest(lookup, request) }
         sdk.dispose()
     }
 
@@ -91,7 +90,13 @@ class StrybokIosTest {
     fun theNsUrlSessionTransportReportsARefusedConnectionAsAnException() = runTest {
         val error = assertFailsWith<Exception> {
             NSUrlSessionTransport.execute(
-                HttpRequest("GET", "https://127.0.0.1:1/v1/public/resolve", mapOf("Accept" to "application/json"), null, 5.seconds),
+                HttpRequest(
+                    "POST",
+                    "https://127.0.0.1:1/v1/public/resolve",
+                    mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
+                    """{"url":"$INVITE"}""",
+                    5.seconds,
+                ),
             )
         }
         assertFalse(error is HttpTimeoutException, "$error")

@@ -180,11 +180,11 @@ Behaviour shared by all SDKs: [`docs/sdk-contract.md`](./docs/sdk-contract.md).
   fast tests; reports the platform `unknown`).
 - Dependencies: `kotlinx-coroutines-core` and `kotlinx-serialization-json` (plus
   `kotlinx-coroutines-android` on Android). HTTP uses the platform clients — `HttpURLConnection`
-  and `NSURLSession` — behind the small `HttpTransport` interface: three GET/POST calls do not
+  and `NSURLSession` — behind the small `HttpTransport` interface: a few POST calls do not
   justify shipping Ktor and an engine per platform into every app. Google's Play Integrity
   library and the stores' install referrer libraries are not dependencies; only Android apps
   that switch attestation or deferred links on add them.
-- **Early release (0.6.x)**: covered by unit tests on the JVM, Android host tests and the iOS simulator. **Not verified on
+- **Early release (0.7.x)**: covered by unit tests on the JVM, Android host tests and the iOS simulator. **Not verified on
   a physical device.**
 - Restoring a link after installation ("deferred links") is optional and off by default:
   automatic on Android, and on iOS only a paste step or a guess that Apple forbids — there is no
@@ -198,7 +198,7 @@ The library is on Maven Central. In your shared module:
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            api("com.strybok:strybok-kmp:0.6.0")
+            api("com.strybok:strybok-kmp:0.7.0")
         }
     }
 }

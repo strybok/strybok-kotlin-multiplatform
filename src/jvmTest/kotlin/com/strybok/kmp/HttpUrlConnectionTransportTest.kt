@@ -45,7 +45,8 @@ class HttpUrlConnectionTransportTest {
                 body,
             )
             when (exchange.requestURI.path) {
-                "/v1/public/resolve" -> exchange.reply(200, """{"linkId":"link_1","appId":"app_1","routePath":"/invite/café","payload":{"n":1}}""")
+                "/v1/public/resolve", "/utf8" ->
+                    exchange.reply(200, """{"linkId":"link_1","appId":"app_1","routePath":"/invite/café","payload":{"n":1}}""")
                 "/v1/public/events" -> exchange.reply(202, "")
                 "/v1/public/links" -> exchange.reply(
                     201,
@@ -89,12 +90,12 @@ class HttpUrlConnectionTransportTest {
 
     @Test
     fun getReturnsStatusAndUtf8Body() = runBlocking {
-        val response = HttpUrlConnectionTransport.execute(request("/v1/public/resolve?url=https%3A%2F%2Fa.b%2Fc"))
+        val response = HttpUrlConnectionTransport.execute(request("/utf8?q=a%20b"))
         assertEquals(200, response.statusCode)
         assertTrue("/invite/café" in response.body)
         val recorded = requests.single()
         assertEquals("GET", recorded.method)
-        assertEquals("url=https%3A%2F%2Fa.b%2Fc", recorded.query)
+        assertEquals("q=a%20b", recorded.query)
         assertEquals("application/json", recorded.headers["accept"])
     }
 
@@ -220,8 +221,13 @@ class HttpUrlConnectionTransportTest {
                 assertEquals("$INVITE?token=secret", link.url)
                 while (requests.none { it.path == "/v1/public/events" }) Thread.sleep(10)
             }
+            // The link reaches the server in the body of a POST; the URL has no query at all.
             val resolve = requests.single { it.path == "/v1/public/resolve" }
-            assertEquals("url=https%3A%2F%2Fmy-app.strybok.link%2Finvite777", resolve.query)
+            assertEquals("POST", resolve.method)
+            assertNull(resolve.query)
+            assertEquals("application/json", resolve.headers["content-type"])
+            assertEquals("application/json", resolve.headers["accept"])
+            assertEquals("""{"url":"https://my-app.strybok.link/invite777"}""", resolve.body)
             val event = requests.single { it.path == "/v1/public/events" }
             assertTrue(""""platform":"unknown"""" in event.body, event.body)
         } finally {

@@ -22,11 +22,11 @@ import com.strybok.kmp.internal.parseLinkUrl
 import com.strybok.kmp.internal.parseResolveResponse
 import com.strybok.kmp.internal.parseRetryAfterSeconds
 import com.strybok.kmp.internal.parseValidationError
-import com.strybok.kmp.internal.percentEncode
 import com.strybok.kmp.internal.platformAttestor
 import com.strybok.kmp.internal.platformCoroutineContext
 import com.strybok.kmp.internal.platformHttpTransport
 import com.strybok.kmp.internal.platformName
+import com.strybok.kmp.internal.resolveBody
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.coroutines.CoroutineContext
@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Version reported with analytics events. */
-public const val STRYBOK_SDK_VERSION: String = "0.6.0"
+public const val STRYBOK_SDK_VERSION: String = "0.7.0"
 
 /** Returned by [Strybok.addListener]; call [cancel] to stop receiving links. */
 public fun interface Subscription {
@@ -450,12 +450,14 @@ public class Strybok internal constructor(
         val link = parseLinkUrl(url, allowedHosts, parameterLinks)
             ?: throw UnsupportedLinkException("Not a link for this app", url)
         val request = HttpRequest(
-            method = "GET",
+            method = "POST",
+            url = "$apiBaseUrl/v1/public/resolve",
+            headers = mapOf("Content-Type" to "application/json", "Accept" to "application/json"),
             // Of the query only the campaign parameters (and the configured payload keys) are
-            // sent; the rest and the fragment may hold private data.
-            url = "$apiBaseUrl/v1/public/resolve?url=${percentEncode(link.lookup)}",
-            headers = mapOf("Accept" to "application/json"),
-            body = null,
+            // sent; the rest and the fragment may hold private data. The lookup goes in the body,
+            // never into the request URL: URLs end up in proxy and platform logs, and a link can
+            // carry a secret in its path. Every attempt sends this body.
+            body = resolveBody(link.lookup),
             timeout = timeout,
         )
         return send(request, url, "The resolve request timed out") { response ->

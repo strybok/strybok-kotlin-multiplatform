@@ -45,7 +45,8 @@ import platform.posix.socklen_tVar
 /**
  * The real `NSURLSession` transport against a tiny HTTP server on the loopback interface of
  * the simulator: the POST of `createLink` must carry the body and the `X-Strybok-Key` header,
- * and response headers (`Retry-After`) must come back.
+ * and response headers (`Retry-After`) must come back. The POST of resolving must carry the
+ * link in its body and leave the URL without a query.
  */
 @OptIn(ExperimentalForeignApi::class)
 class NSUrlSessionCreateLinkTest {
@@ -221,6 +222,33 @@ class NSUrlSessionCreateLinkTest {
                 }
                 assertTrue(keys.all { it != null && Regex("^\"[0-9a-f-]{36}\"$").matches(it) }, "$keys")
                 assertTrue(keys[0] != keys[1], "one key per call: $keys")
+            }
+        } finally {
+            sdk.dispose()
+        }
+    }
+
+    @Test
+    fun resolveEndToEndPostsTheLinkInTheBodyAndNothingInTheUrl() = runBlocking {
+        val server = start(http("200 OK", """{"linkId":"link_1","appId":"app_1","routePath":"/gallery"}"""))
+        val served = CoroutineScope(Dispatchers.IO).async { server.serve() }
+        // The default transport on iOS is NSUrlSessionTransport.
+        val sdk = Strybok(
+            apiBaseUrl = "http://127.0.0.1:${server.port}/",
+            allowedHosts = setOf(HOST),
+            coroutineContext = Dispatchers.Default,
+            parameterLinks = ParameterLinks(listOf("id")),
+        )
+        try {
+            withTimeout(30.seconds) {
+                assertEquals("/gallery", sdk.resolve("https://$HOST/g/Gx7Q2pTokenOfTheGallery?id=7#top").routePath)
+
+                val raw = served.await().single()
+                val lines = raw.headerLines()
+                assertEquals("post /v1/public/resolve http/1.1", lines.first())
+                assertTrue("content-type: application/json" in lines, raw)
+                assertTrue("accept: application/json" in lines, raw)
+                assertEquals("""{"url":"https://$HOST/g/Gx7Q2pTokenOfTheGallery?id=7"}""", raw.substringAfter("\r\n\r\n"))
             }
         } finally {
             sdk.dispose()

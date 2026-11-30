@@ -218,23 +218,21 @@ class CampaignTest {
 
         assertEquals(url, link.url)
         val request = api.resolves.single()
-        assertEquals(
-            "$API/v1/public/resolve?url=https%3A%2F%2F$HOST%2Finvite777%3Futm_source%3Dinstagram%26utm_medium%3Dsocial",
-            request.url,
-        )
+        assertResolveRequest("https://$HOST/invite777?utm_source=instagram&utm_medium=social", request)
         for (private in listOf("secret", "token", "email", "private", "b.c")) {
             assertFalse(private in request.url, private)
+            assertFalse(private in request.body!!, private)
         }
     }
 
     @Test
-    fun aUrlWithoutCampaignParametersIsRequestedExactlyAsBefore() = runTest {
+    fun aUrlWithoutCampaignParametersSendsTheLookupItSentBefore() = runTest {
         val api = FakeApi()
         val sdk = sdk(api)
         sdk.resolve(INVITE)
         sdk.resolve("$INVITE?token=secret&utm_source=two%20words#f")
-        val expected = "$API/v1/public/resolve?url=https%3A%2F%2F$HOST%2Finvite777"
-        assertEquals(listOf(expected, expected), api.resolves.map { it.url })
+        assertEquals(2, api.resolves.size)
+        for (request in api.resolves) assertResolveRequest(INVITE, request)
     }
 
     @Test
@@ -357,10 +355,9 @@ class CampaignTest {
             listOf("$INVITE?utm_source=a", "$INVITE?utm_source=b", INVITE, "$INVITE?fbclid=1"),
             received.map { it.url },
         )
-        val plain = "$API/v1/public/resolve?url=https%3A%2F%2F$HOST%2Finvite777"
         assertEquals(
-            listOf("$plain%3Futm_source%3Da", "$plain%3Futm_source%3Db", plain, plain),
-            api.resolves.map { it.url },
+            listOf("$INVITE?utm_source=a", "$INVITE?utm_source=b", INVITE, INVITE),
+            api.resolves.map { it.lookup },
         )
         sdk.dispose()
     }

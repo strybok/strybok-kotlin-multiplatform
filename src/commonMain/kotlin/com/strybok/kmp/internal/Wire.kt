@@ -22,6 +22,13 @@ import kotlinx.serialization.json.put
 
 private val emptyPayload = JsonObject(emptyMap())
 
+/**
+ * Body of `POST /v1/public/resolve`: `{"url":"<lookup>"}`, nothing else. The link travels here,
+ * never in the request URL, which proxies and platforms log: a link can carry a secret in its
+ * path.
+ */
+internal fun resolveBody(lookup: String): String = buildJsonObject { put("url", lookup) }.toString()
+
 /** Parses a 200 resolve response; `null` when it is malformed or its route is unsafe. */
 internal fun parseResolveResponse(
     url: String,
