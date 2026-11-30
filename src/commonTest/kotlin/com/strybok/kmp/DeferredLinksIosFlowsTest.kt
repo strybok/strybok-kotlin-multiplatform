@@ -149,13 +149,18 @@ class DeferredLinksIosFlowsTest {
             "https://$HOST/promo42#strybok_click=$CLICK_ID",
             "https://$HOST/promo42?x=1#?strybok_click=$CLICK_ID",
             "https://$HOST/promo42?xstrybok_click=$CLICK_ID",
-            // Not a link of this app at all.
+            // Not a link of this app at all, even by the rules of links without an API call.
             "https://evil.example.com/promo42?strybok_click=$CLICK_ID",
             "http://$HOST/promo42?strybok_click=$CLICK_ID",
-            "https://$HOST/a/b?strybok_click=$CLICK_ID",
-            "https://$HOST/?strybok_click=$CLICK_ID",
+            "https://$HOST/a//b?strybok_click=$CLICK_ID",
+            "https://$HOST/a/../b?strybok_click=$CLICK_ID",
+            "https://$HOST/favicon.ico?strybok_click=$CLICK_ID",
+            "https://$HOST/.well-known/x?strybok_click=$CLICK_ID",
+            "https://$HOST/?link=hello&strybok_click=$CLICK_ID",
             "https://user@$HOST/promo42?strybok_click=$CLICK_ID",
             "https://$HOST:8443/promo42?strybok_click=$CLICK_ID",
+            // A long link whose only click id is inside the deep link, the value of `link`.
+            "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D$CLICK_ID",
             "strybok_click=$CLICK_ID",
             CLICK_ID,
             "see $COPIED",
@@ -185,6 +190,16 @@ class DeferredLinksIosFlowsTest {
         // A standard query parser decodes the key.
         assertEquals(CLICK_ID, pastedClickId("https://$HOST/promo42?strybok%5Fclick=$CLICK_ID", hosts))
         assertNull(pastedClickId(COPIED, setOf("other.strybok.link")))
+        // A copied path link or long link (decision 0045): the first `strybok_click` of the
+        // URL's own query, for a long link next to `link`, never the one inside the deep link.
+        assertEquals(CLICK_ID, pastedClickId("https://$HOST/product/42?id=7&strybok_click=$CLICK_ID", hosts))
+        assertEquals(CLICK_ID, pastedClickId("https://$HOST/?strybok_click=$CLICK_ID", hosts))
+        assertEquals(CLICK_ID, pastedClickId("https://$HOST?id=7&strybok_click=$CLICK_ID", hosts))
+        val longLink = "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp"
+        assertEquals(CLICK_ID, pastedClickId("$longLink&strybok_click=$CLICK_ID", hosts))
+        val inner = "dc_" + "x".repeat(32)
+        assertEquals(CLICK_ID, pastedClickId("$longLink%3Fstrybok_click%3D$inner&strybok_click=$CLICK_ID", hosts))
+        assertNull(pastedClickId("$longLink%3Fstrybok_click%3D$CLICK_ID", hosts))
     }
 
     @Test

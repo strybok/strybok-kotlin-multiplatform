@@ -1,9 +1,12 @@
 package com.strybok.kmp.internal
 
 import com.strybok.kmp.CreatedLink
+import com.strybok.kmp.HttpResponse
 import com.strybok.kmp.LinkCampaign
 import com.strybok.kmp.ResolvedDeepLink
 import com.strybok.kmp.StrybokValidationIssue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.Uuid
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -52,8 +55,8 @@ internal fun parseResolveResponse(
 
 /**
  * Parses a 200 answer of the redeem or match endpoint: `deferred` must be `true`, `url` a link
- * of this app, the rest as for resolving; with [probabilistic] also `matched` =
- * `"probabilistic"`. `null` for anything else. Unknown fields are ignored.
+ * of this app ([parseDeferredLinkUrl]), the rest as for resolving; with [probabilistic] also
+ * `matched` = `"probabilistic"`. `null` for anything else. Unknown fields are ignored.
  */
 internal fun parseDeferredResponse(body: String, allowedHosts: Set<String>, probabilistic: Boolean): ResolvedDeepLink? {
     val json = parseObject(body) ?: return null
@@ -61,10 +64,10 @@ internal fun parseDeferredResponse(body: String, allowedHosts: Set<String>, prob
     if (deferred != true) return null
     if (probabilistic && json.string("matched") != "probabilistic") return null
     val url = json.string("url") ?: return null
-    // An answer that points anywhere but at a link of this app is dropped. The service offers
-    // deferred links for stored links only, so `url` must have a single slug path even with the
-    // `parameterLinks` option.
-    if (parseLinkUrl(url, allowedHosts) == null) return null
+    // An answer that points anywhere but at a link of this app is dropped. A stored link, a path
+    // link or a long link, with or without `parameterLinks` (decision 0045); the route, payload
+    // and campaign delivered are the answer's, never read from `url`.
+    if (parseDeferredLinkUrl(url, allowedHosts) == null) return null
     return parseResolveResponse(url, body, isDeferred = true, isProbabilisticMatch = probabilistic)
 }
 
@@ -208,6 +211,31 @@ internal fun parseAttestationError(body: String): Pair<String?, String?> {
     val reason = (error["details"] as? JsonObject)?.string("reason")
         ?.takeIf { it.length in 1..32 && it.all { char -> char in 'a'..'z' || char == '_' } }
     return error.string("code") to reason
+}
+
+/** `error.code` of a 409: an earlier attempt with the same `Idempotency-Key` still runs. */
+private const val KEY_IN_USE = "IDEMPOTENCY_KEY_IN_USE"
+
+/** The longest pause the `Retry-After` of such a 409 can ask for. */
+internal val MAX_KEY_IN_USE_PAUSE: Duration = 5.seconds
+
+/**
+ * A new `Idempotency-Key` for one `createLink` call (decision 0037): a random UUID v4,
+ * lower-case, as a Structured Field String — in quotes, as the header is defined.
+ */
+internal fun newIdempotencyKey(): String = "\"${Uuid.random()}\""
+
+/**
+ * For a `409 IDEMPOTENCY_KEY_IN_USE` (an earlier attempt with the same key still runs), the
+ * least pause before the next attempt: its `Retry-After`, at most [MAX_KEY_IN_USE_PAUSE], or
+ * zero without a usable one. `null` for any other answer.
+ */
+internal fun keyInUsePause(response: HttpResponse): Duration? {
+    if (response.statusCode != 409) return null
+    val code = (parseObject(response.body)?.get("error") as? JsonObject)?.string("code")
+    if (code != KEY_IN_USE) return null
+    val seconds = parseRetryAfterSeconds(response.header("Retry-After")) ?: 0L
+    return minOf(seconds.seconds, MAX_KEY_IN_USE_PAUSE)
 }
 
 /** Seconds from a `Retry-After` header; `null` when it is missing or not a number of seconds. */

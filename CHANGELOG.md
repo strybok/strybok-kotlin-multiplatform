@@ -1,3 +1,44 @@
+## 0.6.0
+
+- Deferred links of links without an API call (decision 0045). The service now offers deferred
+  links for path links (`https://<host>/product/42?id=7`) and Firebase long links
+  (`https://<host>/?link=…`) as well as for stored links, through the Android install referrer
+  and the copied link of iOS flow A (never through probabilistic matching). Two checks therefore
+  use the rules of links without an API call — one slug segment, a route path, or a long link
+  whose `link` is an `http(s)` deep link, on one of `allowedHosts` — **with or without the
+  `parameterLinks` option**: the `url` of a redeem answer (Android referrer, iOS pasted link) or
+  a match answer, and the text given to `redeemPastedLink`. The option decides which values a
+  tapped URL sends; a deferred-link check sends nothing of a URL. The rules are common code.
+- In a pasted text the click id is the first `strybok_click` of the URL's own query. For a long
+  link that is a parameter next to `link`, never one inside the deep link.
+- Still refused: a URL on another host, `http:`, a reserved path such as `/favicon.ico`, a path
+  with `//` or a dot segment, a `link` that is no deep link. Such an answer ends with status
+  `FAILED`; such a pasted text is `NOT_OURS`, and nothing is sent.
+- Nothing else changes: the requests (only the click id, the package name or bundle identifier
+  and the SDK version), the statuses and delivery. The delivered link has the answer's `url`, and
+  the answer's `routePath`, `payload` and `campaign`, never read from the URL. Tapped links
+  behave as in 0.5.0.
+- Older versions (0.4.0 and 0.5.0) keep the single-slug rule in both checks. They deliver a
+  deferred path link of one segment only; for a path of several segments or a long link the
+  Android check ends `FAILED` with the code used up, and the pasted link is `NOT_OURS`.
+- **Unit-tested only (JVM, Android host, iOS simulator), never run on a device** or an emulator,
+  or against the production API.
+- `createLink` sends an `Idempotency-Key` (decision 0037): a random UUID v4 (`Uuid.random()`),
+  made once per call and sent as a quoted string with every attempt of that call — the first
+  one, each retry, and the request sent again after a new attestation — and with no other
+  request. A retry that reaches the service while the first attempt still runs, or after its
+  answer was lost, gets the link of that attempt instead of a second one.
+- `409 IDEMPOTENCY_KEY_IN_USE` (an earlier attempt of the call still runs) is retried like a
+  5xx: it counts against `maxRetries`, and the pause before the next attempt is the usual one or
+  the answer's `Retry-After` when that is longer, at most 5 seconds. When the attempts run out
+  the error is `StrybokServerException` with `statusCode` 409. A 409 with another code is still
+  not retried.
+- `422 IDEMPOTENCY_KEY_REUSED` (one key with two different bodies, which the SDK never sends) is
+  a `StrybokValidationException` with the service's message, not retried.
+- Covered by unit tests on virtual time (JVM, Android host, iOS simulator) and by the built-in
+  transports against a local server (JVM, iOS simulator). Never run on a device or against the
+  production API.
+
 ## 0.5.0
 
 - Links without an API call, optional and off by default: the new constructor argument (and

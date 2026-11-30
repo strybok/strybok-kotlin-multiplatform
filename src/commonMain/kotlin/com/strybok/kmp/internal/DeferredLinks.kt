@@ -545,10 +545,15 @@ private fun hexDigit(byte: Byte): Int = when (val char = byte.toInt().toChar()) 
  * The click id of a link the person copied on the page before the App Store (SDK contract,
  * "Flow A"): [text], trimmed, must be a link of this app whose first `strybok_click` parameter
  * is a click id. `null` for anything else — the person may have had anything on their clipboard.
- * Only stored links are offered for pasting, so the slug rule applies even with `parameterLinks`.
+ *
+ * The copied link may be a stored link (`/<slug>?strybok_click=…`), a path link
+ * (`/<route>?<payload keys>&strybok_click=…`) or a Firebase long link, with or without
+ * `parameterLinks` ([parseDeferredLinkUrl], decision 0045). The id is the first `strybok_click`
+ * of the URL's own query: for a long link a parameter next to `link`, never one inside the deep
+ * link, which is part of the value of `link`.
  */
 internal fun pastedClickId(text: String, allowedHosts: Set<String>): String? {
-    val link = parseLinkUrl(text.trim(), allowedHosts) ?: return null
+    val link = parseDeferredLinkUrl(text.trim(), allowedHosts) ?: return null
     return firstQueryValue(link.rawQuery, CLICK_KEY)?.takeIf(::isClickId)
 }
 

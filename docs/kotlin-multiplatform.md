@@ -6,7 +6,7 @@ route the link stands for, and gives your shared code each link exactly once.
 
 > **Status:** covered by unit tests on the JVM, Android host tests and the iOS simulator
 > (Kotlin/Native), and the Swift snippets below type-check against the generated framework.
-> Early release (0.5.x), published on Maven Central. **Not verified on a physical device** (see
+> Early release (0.6.x), published on Maven Central. **Not verified on a physical device** (see
 > the [manual test plan](./manual-test-plan.md)) and not tried inside a complete Compose
 > Multiplatform app.
 >
@@ -38,12 +38,12 @@ kotlin {
     listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
         target.binaries.framework {
             baseName = "Shared"
-            export("com.strybok:strybok-kmp:0.5.0")
+            export("com.strybok:strybok-kmp:0.6.0")
         }
     }
     sourceSets {
         commonMain.dependencies {
-            api("com.strybok:strybok-kmp:0.5.0")
+            api("com.strybok:strybok-kmp:0.6.0")
         }
     }
 }
@@ -95,7 +95,8 @@ When the owner switches them on in the dashboard, any address of your link hosts
 of your app without a link being created first: **path links** such as
 `https://my-app.strybok.link/product/42?id=7`, and **Firebase long links**
 `https://my-app.strybok.link/?link=…&apn=…&ibi=…`. Without the `parameterLinks` option the SDK
-ignores such URLs, exactly like 0.4.0. To deliver them, pass your application's payload keys:
+ignores such URLs when they are tapped, exactly like 0.4.0. To deliver them, pass your
+application's payload keys:
 
 ```kotlin
 val strybok = Strybok(
@@ -124,7 +125,11 @@ val strybok = Strybok(
 - **Noise:** with the option any address of your hosts that looks like a route is resolved, so
   `onError` receives `LinkNotFoundException` for one that is no link (a typo, a route that is not
   allowed).
-- **Deferred links are unchanged:** a pasted link and a restored link always have a single slug.
+- **Deferred links:** from 0.6.0 a link restored on Android or pasted on iOS may also be a path
+  link or a long link, with or without the option (see
+  [Deferred links](#12-deferred-links-optional)). The option is not needed there: the service
+  has already read the link and the SDK sends nothing of it. 0.4.0 and 0.5.0 accept only
+  deferred links whose path is one segment.
 - **Swift:** `Strybok(apiBaseUrl:allowedHosts:clientKey:attestation:deferredLinks:allowProbabilisticMatching:parameterLinks:onError:)`
   with `ParameterLinks(payloadKeys: ["id", "lang"])`.
 
@@ -515,6 +520,12 @@ Things to know:
 - Creating the same content again returns the same link, so repeated taps on "Share" do not pile
   up links, and the SDK can safely retry timeouts, network errors and 5xx answers (`maxRetries`,
   `retryDelay`, `timeout`). 4xx answers, including 429, are never retried.
+- From the next release (not published yet) every attempt of one call also sends the same random
+  `Idempotency-Key` — the request sent again after a new attestation included —, so a retry after
+  a lost answer gets the first link back instead of a second one, and a
+  `409 IDEMPOTENCY_KEY_IN_USE` (the first attempt still runs) is retried too, within
+  `maxRetries`; when the attempts run out it throws `StrybokServerException` with `statusCode`
+  409 ([SDK contract](./sdk-contract.md#creating-links)).
 - It runs only when you call it: `start()`, incoming links and `resolve` never wait for it. It
   works before `start()` and does not use `allowedHosts`. After `dispose()` it throws
   `IllegalStateException`.
@@ -697,6 +708,16 @@ A deferred link is delivered through `links` like any other, with `isDeferred ==
 never the launch link: `start()`, `getInitialLink()` and `createLink` never wait for it and
 `getInitialLink()` never returns it. No `app_open` event is sent for it, and nothing about
 deferred links is ever reported to `onError`.
+
+**Which links.** A stored link, and from 0.6.0 also a path link or a Firebase long link
+([Links without an API call](#links-without-an-api-call)), with or without `parameterLinks`.
+`link.url` is the address the service answered with, for example
+`https://my-app.strybok.link/product/42?id=7`, and `routePath`, `payload` and `campaign` are the
+service's. On iOS the copied link of such a link is `/<route>?<payload keys>&strybok_click=…`, or
+a long link with `strybok_click` next to `link`. 0.4.0 and 0.5.0 accept only deferred links whose
+path is one segment: on Android a longer path or a long link ends `FAILED` with the code used up,
+and on iOS such a pasted link is `NOT_OURS`. The rule is in the
+[SDK contract](./sdk-contract.md#deferred-links-of-these-links).
 
 ### Android
 
@@ -921,7 +942,7 @@ app (iOS).
 | Screen opens twice                                                            | Two `Strybok` instances, or you navigate from both `getInitialLink()` and your own handling of the intent/URL.                                                                                                          |
 | The old link opens again after rotating the device                            | `handleIntent(intent)` is called in `onCreate` without the `savedInstanceState == null` check.                                                                                                                          |
 | A second activity appears for a link while the app is open                    | The activity is not `singleTop` (or `singleTask`), so `onNewIntent` is not used.                                                                                                                                        |
-| `Strybok` is not visible in Swift                                             | The framework does not export the library: `export("com.strybok:strybok-kmp:0.5.0")` together with an `api(...)` dependency.                                                                                            |
+| `Strybok` is not visible in Swift                                             | The framework does not export the library: `export("com.strybok:strybok-kmp:0.6.0")` together with an `api(...)` dependency.                                                                                            |
 | Gradle: "plugin ... was not found" for the module                             | Declare both plugins with versions (`apply false`) in the root build file (step 2).                                                                                                                                     |
 | `IllegalStateException: Module with the Main dispatcher...` in JVM unit tests | Pass `coroutineContext` (a test dispatcher) as in step 10; Android's main thread does not exist in host tests.                                                                                                          |
 | Works on tap in Notes/Messages, not from Instagram/Telegram                   | In-app browsers often do not hand links to apps. Users get the fallback page with a manual button.                                                                                                                      |

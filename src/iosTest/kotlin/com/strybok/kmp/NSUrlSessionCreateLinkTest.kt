@@ -215,6 +215,12 @@ class NSUrlSessionCreateLinkTest {
                 )
                 assertEquals("""{"routePath":"/product/é"}""", received.last().substringAfter("\r\n\r\n"))
                 assertTrue(received.all { "x-strybok-key: ${CLIENT_KEY.lowercase()}" in it.headerLines() })
+                // The Idempotency-Key reaches the server as sent: a quoted UUID, one per call.
+                val keys = received.map { raw ->
+                    raw.headerLines().firstOrNull { it.startsWith("idempotency-key: ") }?.removePrefix("idempotency-key: ")
+                }
+                assertTrue(keys.all { it != null && Regex("^\"[0-9a-f-]{36}\"$").matches(it) }, "$keys")
+                assertTrue(keys[0] != keys[1], "one key per call: $keys")
             }
         } finally {
             sdk.dispose()

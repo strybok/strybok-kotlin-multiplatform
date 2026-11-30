@@ -160,6 +160,10 @@ class HttpUrlConnectionTransportTest {
             assertEquals("/v1/public/links", request.path)
             assertEquals(CLIENT_KEY, request.headers["x-strybok-key"])
             assertEquals("""{"routePath":"/product/é","payload":{"name":"café"},"title":"Red shoes"}""", request.body)
+            // The Idempotency-Key reaches the server as sent: a quoted UUID, one per call.
+            val keys = requests.map { it.headers["idempotency-key"] }
+            assertTrue(keys.all { it != null && Regex("^\"[0-9a-f-]{36}\"$").matches(it) }, "$keys")
+            assertTrue(keys[0] != keys[1], "one key per call: $keys")
         } finally {
             sdk.dispose()
             limited.dispose()

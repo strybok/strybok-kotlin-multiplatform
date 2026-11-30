@@ -598,6 +598,10 @@ class AttestationTest {
             api.creates.map { it.attestation },
         )
         assertEquals(1, api.creates.map { it.body }.distinct().size)
+        // One call, one Idempotency-Key: also after attesting again (decision 0037).
+        val keys = api.creates.map { it.headers["Idempotency-Key"] }.distinct()
+        assertEquals(1, keys.size)
+        assertTrue(keys.single() != null)
     }
 
     // --- errors and incoming links -------------------------------------------------------------------

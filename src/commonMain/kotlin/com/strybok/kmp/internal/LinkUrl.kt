@@ -54,8 +54,8 @@ private const val MAX_SLUG_LENGTH = 64
  * anywhere make the URL invalid: no well-formed link contains them, and URL parsers treat them
  * inconsistently.
  *
- * Deferred links are always stored links, so pasted links and the URLs of deferred-link answers
- * are parsed without [parameterLinks].
+ * Pasted links and the URLs of deferred-link answers are checked with [parseDeferredLinkUrl]:
+ * these rules with an empty list of keys, whatever the app set.
  */
 internal fun parseLinkUrl(url: String, allowedHosts: Set<String>, parameterLinks: ParameterLinks? = null): LinkUrl? {
     if (!url.regionMatches(0, SCHEME_PREFIX, 0, SCHEME_PREFIX.length, ignoreCase = true)) return null
@@ -105,6 +105,23 @@ internal fun parseLinkUrl(url: String, allowedHosts: Set<String>, parameterLinks
     val payload = payloadPairs(options.payloadKeys, rawQuery)
     return LinkUrl(host, routePath, campaign, rawQuery, lookupQuery(payload, campaign))
 }
+
+/**
+ * The option the deferred-link checks parse with. Whether a URL is ours never depends on the
+ * payload keys — they only decide which values a tapped URL sends — so no keys are needed.
+ */
+private val DEFERRED_LINK_RULES = ParameterLinks(emptyList())
+
+/**
+ * [url] as a link of this app in a deferred-link check — the `url` of a redeem or match answer,
+ * and the pasted text of iOS flow A — or `null`. The service offers deferred links for path
+ * links and Firebase long links as well as for stored links (decision 0045), so the rules are
+ * those of links without an API call (one slug segment, a route path or a long link) whether or
+ * not the app set `parameterLinks`. A check sends nothing of the URL, and the route, payload and
+ * campaign it delivers are the answer's.
+ */
+internal fun parseDeferredLinkUrl(url: String, allowedHosts: Set<String>): LinkUrl? =
+    parseLinkUrl(url, allowedHosts, DEFERRED_LINK_RULES)
 
 /** `^/[A-Za-z0-9_-]{1,64}$` */
 private fun isSlugPath(path: String): Boolean =

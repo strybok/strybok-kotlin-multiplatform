@@ -9,8 +9,9 @@ package com.strybok.kmp
  * the SDK recognises those URLs as well and asks the service about them; the service decides
  * whether the route is allowed and answers with the route and payload it read, which is what the
  * app receives ([ResolvedDeepLink.routePath] and [ResolvedDeepLink.payload], never the tapped
- * path). Without the option the SDK accepts single-slug links only and sends exactly what 0.4.0
- * sent.
+ * path). Without the option the SDK accepts tapped links with a single slug only and sends
+ * exactly what 0.4.0 sent. Deferred links (the `deferredLinks` argument of [Strybok]) are checked
+ * by the rules of this option with or without it.
  *
  * [payloadKeys] are the query keys whose values travel with such a link, in the owner's order:
  * copy `parameterLinks.payloadKeys` from the integration guide of the application

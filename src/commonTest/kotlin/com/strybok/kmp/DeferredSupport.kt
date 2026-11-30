@@ -22,9 +22,10 @@ fun redeemed(
     url: String = "https://$HOST/promo42",
     route: String = "/promo/42",
     matched: Boolean = false,
+    payload: String = """{"code":"SPRING"}""",
 ): HttpResponse = HttpResponse(
     200,
-    """{"linkId":"link_7","appId":"app_1","routePath":"$route","payload":{"code":"SPRING"},""" +
+    """{"linkId":"link_7","appId":"app_1","routePath":"$route","payload":$payload,""" +
         """"campaign":{"source":"instagram"},"url":"$url","deferred":true""" +
         (if (matched) ""","matched":"probabilistic"}""" else "}"),
 )

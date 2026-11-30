@@ -60,8 +60,10 @@ The link arrives on `links` like any other; its `routePath` and `payload` are wh
 read, never the tapped path. Of the tapped URL only the path, the first value of each of these
 keys and the `utm_*` values are sent (for a long link: the deep link's scheme, host and path with
 its values of these keys, plus `apn` and `ibi`). Without the option the SDK sends exactly what
-0.4.0 sent; deferred links always keep the single-slug rule. Invalid keys make `ParameterLinks`
-throw `IllegalArgumentException`. **Unit-tested only, never run on a device.** Details:
+0.4.0 sent. From 0.6.0 such a link can also be restored after an install
+([deferred links](#deferred-links-optional)), with or without the option. Invalid keys make
+`ParameterLinks` throw `IllegalArgumentException`. **Unit-tested only, never run on a device.**
+Details:
 [integration guide](./docs/kotlin-multiplatform.md#links-without-an-api-call).
 
 ### Extra protection (optional)
@@ -154,6 +156,11 @@ your app asks for consent first, leave `deferredLinks` off and call
 `strybok.enableDeferredLinks()` afterwards. `strybok.deferredLinkStatus` tells developers and QA
 what happened; nothing is reported to `onError`.
 
+From 0.6.0 a deferred link can also be a path link (`https://<host>/product/42?id=7`) or a
+Firebase long link, restored on Android or pasted on iOS, with or without `parameterLinks`. Its
+`url`, `routePath`, `payload` and `campaign` are what the service answered. 0.4.0 and 0.5.0
+accept only deferred links whose path is one segment.
+
 The limits, plainly:
 
 - Android: only when the app is installed **from the store page the link sent the person to**
@@ -177,7 +184,7 @@ Behaviour shared by all SDKs: [`docs/sdk-contract.md`](./docs/sdk-contract.md).
   justify shipping Ktor and an engine per platform into every app. Google's Play Integrity
   library and the stores' install referrer libraries are not dependencies; only Android apps
   that switch attestation or deferred links on add them.
-- **Early release (0.5.x)**: covered by unit tests on the JVM, Android host tests and the iOS simulator. **Not verified on
+- **Early release (0.6.x)**: covered by unit tests on the JVM, Android host tests and the iOS simulator. **Not verified on
   a physical device.**
 - Restoring a link after installation ("deferred links") is optional and off by default:
   automatic on Android, and on iOS only a paste step or a guess that Apple forbids — there is no
@@ -191,7 +198,7 @@ The library is on Maven Central. In your shared module:
 kotlin {
     sourceSets {
         commonMain.dependencies {
-            api("com.strybok:strybok-kmp:0.5.0")
+            api("com.strybok:strybok-kmp:0.6.0")
         }
     }
 }

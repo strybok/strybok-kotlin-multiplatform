@@ -390,7 +390,7 @@ class ParameterLinksTest {
         sdk.dispose()
     }
 
-    // --- deferred links keep the slug rule -----------------------------------------------------
+    // --- deferred links of these links (decision 0045) -----------------------------------------
 
     private suspend fun TestScope.started(sdk: Strybok): Strybok {
         sdk.start()
@@ -398,68 +398,191 @@ class ParameterLinksTest {
         return sdk
     }
 
+    /** Both settings of the option: the deferred-link checks must not depend on it. */
+    private val withAndWithoutTheOption = listOf(null, keys)
+
+    /** A redeem (or, with [matched], match) answer for [url], with the route and payload the service read. */
+    private fun deferredAnswer(url: String, matched: Boolean = false): HttpResponse =
+        redeemed(url = url, route = "/product/42", matched = matched, payload = """{"id":"7"}""")
+
+    /** URLs that are no link of this app by the rules of links without an API call either. */
+    private val notOurs = listOf(
+        "https://elsewhere.example.com/product/42?id=7", // a host outside allowedHosts
+        "https://$HOST/favicon.ico", // a reserved path
+        "https://$HOST/product//42", // "//"
+        "https://$HOST/product/../42", // a dot segment
+        "http://$HOST/product/42", // not https
+        "https://$HOST/?link=hello", // a long link whose deep link is no URL
+    )
+
     @Test
-    fun anAndroidRedeemAnswerWhoseUrlIsNotASlugLinkIsRefused() = runTest {
-        for (answerUrl in listOf("https://$HOST/product/42", "https://$HOST/", "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp")) {
+    fun anAndroidRedeemAnswerWithAPathLinkOrALongLinkIsDeliveredWithOrWithoutTheOption() = runTest {
+        for (option in withAndWithoutTheOption) {
+            for (answerUrl in listOf(
+                // A path link of several segments, with the payload keys the service read.
+                "https://$HOST/product/42?id=7",
+                // A Firebase long link: the deep link rebuilt from its scheme, host and route.
+                "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7",
+                // The root, also written without a path.
+                "https://$HOST/",
+                "https://$HOST",
+                // A stored link, as before.
+                "https://$HOST/promo42?id=7",
+            )) {
+                val name = "$answerUrl, parameterLinks = $option"
+                val api = FakeApi()
+                api.onRedeem = { deferredAnswer(answerUrl) }
+                val platform = FakeDeferredPlatform(DeferredKind.INSTALL_REFERRER)
+                val sdk = launchApp(api, platform, FakeSource(referrer()), parameterLinks = option)
+                val received = collectLinks(sdk)
+                started(sdk)
+
+                assertEquals(DeferredLinkStatus.DELIVERED, sdk.deferredLinkStatus.value, name)
+                val link = received.single()
+                assertEquals(answerUrl, link.url, name)
+                assertEquals("link_7", link.linkId, name)
+                assertEquals("/product/42", link.routePath, name)
+                assertEquals(mapOf<String, Any?>("id" to "7"), link.payload, name)
+                assertEquals(LinkCampaign(source = "instagram"), link.campaign, name)
+                assertTrue(link.isDeferred, name)
+                assertFalse(link.isProbabilisticMatch, name)
+                assertTrue(platform.store.done, name)
+                // Only the click id is sent, as before; the link is not resolved again.
+                val sent = api.redeems.single().json
+                assertEquals(setOf("platform", "clickId", "packageName", "sdkVersion"), sent.keys, name)
+                assertEquals(CLICK_ID, sent.getValue("clickId").jsonPrimitive.content, name)
+                assertTrue(api.resolves.isEmpty(), name)
+                sdk.dispose()
+            }
+        }
+    }
+
+    @Test
+    fun anAndroidRedeemAnswerWhoseUrlIsNotOursIsRefusedWithOrWithoutTheOption() = runTest {
+        for (option in withAndWithoutTheOption) {
+            for (answerUrl in notOurs) {
+                val name = "$answerUrl, parameterLinks = $option"
+                val api = FakeApi()
+                api.onRedeem = { deferredAnswer(answerUrl) }
+                val platform = FakeDeferredPlatform(DeferredKind.INSTALL_REFERRER)
+                val sdk = launchApp(api, platform, FakeSource(referrer()), parameterLinks = option)
+                val received = collectLinks(sdk)
+                started(sdk)
+
+                assertEquals(DeferredLinkStatus.FAILED, sdk.deferredLinkStatus.value, name)
+                assertTrue(received.isEmpty(), name)
+                assertTrue(platform.store.done, name)
+                assertEquals(1, api.redeems.size, name)
+                sdk.dispose()
+            }
+        }
+    }
+
+    @Test
+    fun aPastedPathLinkOrLongLinkIsRedeemedWithOrWithoutTheOption() = runTest {
+        for (option in withAndWithoutTheOption) {
+            for ((pasted, answerUrl) in listOf(
+                "https://$HOST/product/42?id=7&strybok_click=$CLICK_ID" to "https://$HOST/product/42?id=7",
+                "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp&strybok_click=$CLICK_ID" to
+                    "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp",
+            )) {
+                val name = "$pasted, parameterLinks = $option"
+                val api = FakeApi()
+                api.onRedeem = { deferredAnswer(answerUrl) }
+                val platform = FakeDeferredPlatform(DeferredKind.IOS)
+                val sdk = launchApp(api, platform, parameterLinks = option)
+                val received = collectLinks(sdk)
+                started(sdk)
+
+                assertEquals(PastedLinkResult.DELIVERED, sdk.redeemPastedLink(pasted), name)
+                advanceUntilIdle()
+                // Only the click id is sent, never the pasted URL.
+                val body = api.redeems.single().json
+                assertEquals(setOf("platform", "clickId", "bundleId", "sdkVersion"), body.keys, name)
+                assertEquals("ios", body.getValue("platform").jsonPrimitive.content, name)
+                assertEquals(CLICK_ID, body.getValue("clickId").jsonPrimitive.content, name)
+                assertEquals("com.example.App", body.getValue("bundleId").jsonPrimitive.content, name)
+                assertEquals(STRYBOK_SDK_VERSION, body.getValue("sdkVersion").jsonPrimitive.content, name)
+
+                val link = received.single()
+                assertEquals(answerUrl, link.url, name)
+                assertEquals("/product/42", link.routePath, name)
+                assertEquals(mapOf<String, Any?>("id" to "7"), link.payload, name)
+                assertEquals(LinkCampaign(source = "instagram"), link.campaign, name)
+                assertTrue(link.isDeferred, name)
+                assertEquals(DeferredLinkStatus.DELIVERED, sdk.deferredLinkStatus.value, name)
+                assertTrue(platform.store.done, name)
+                sdk.dispose()
+            }
+        }
+    }
+
+    @Test
+    fun aPastedLinkThatIsNotOursSendsNothingWithOrWithoutTheOption() = runTest {
+        for (option in withAndWithoutTheOption) {
             val api = FakeApi()
-            api.onRedeem = { redeemed(url = answerUrl) }
-            val platform = FakeDeferredPlatform(DeferredKind.INSTALL_REFERRER)
-            val sdk = started(launchApp(api, platform, FakeSource(referrer()), parameterLinks = keys))
-            val received = collectLinks(sdk)
+            val platform = FakeDeferredPlatform(DeferredKind.IOS)
+            val sdk = started(launchApp(api, platform, parameterLinks = option))
+            for (text in listOf(
+                // The only `strybok_click` is inside the deep link: it is part of the value of `link`.
+                "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D$CLICK_ID",
+                "https://$HOST/favicon.ico?strybok_click=$CLICK_ID",
+                "https://$HOST/product//42?strybok_click=$CLICK_ID",
+                "https://$HOST/product/../42?strybok_click=$CLICK_ID",
+                "https://$HOST/?link=hello&strybok_click=$CLICK_ID",
+                "https://elsewhere.example.com/product/42?strybok_click=$CLICK_ID",
+                "http://$HOST/product/42?strybok_click=$CLICK_ID",
+            )) {
+                assertEquals(PastedLinkResult.NOT_OURS, sdk.redeemPastedLink(text), "$text, parameterLinks = $option")
+            }
             advanceUntilIdle()
-            assertEquals(DeferredLinkStatus.FAILED, sdk.deferredLinkStatus.value, answerUrl)
-            assertTrue(received.isEmpty(), answerUrl)
-            assertTrue(platform.store.done, answerUrl)
-            // The same URL arriving from the OS is a path link of this app.
-            assertTrue(sdk.isStrybokLink(answerUrl), answerUrl)
+            assertTrue(api.redeems.isEmpty(), "no request")
+            assertTrue(platform.store.writes.isEmpty(), "nothing is stored")
+            assertEquals(DeferredLinkStatus.AWAITING_PASTE, sdk.deferredLinkStatus.value)
             sdk.dispose()
         }
     }
 
     @Test
-    fun aPastedLinkMustStillHaveASingleSlug() = runTest {
-        val api = FakeApi()
-        val sdk = started(launchApp(api, FakeDeferredPlatform(DeferredKind.IOS), parameterLinks = keys))
-        for (text in listOf(
-            "https://$HOST/product/42?strybok_click=$CLICK_ID",
-            "https://$HOST/?strybok_click=$CLICK_ID",
-            "https://$HOST?strybok_click=$CLICK_ID",
-            "https://$HOST/?link=https%3A%2F%2Fexample.com%2Fp&strybok_click=$CLICK_ID",
-        )) {
-            assertEquals(PastedLinkResult.NOT_OURS, sdk.redeemPastedLink(text), text)
+    fun aPastedLinkRedeemAnswerWhoseUrlIsNotOursIsRefused() = runTest {
+        for (option in withAndWithoutTheOption) {
+            for (answerUrl in notOurs) {
+                val name = "$answerUrl, parameterLinks = $option"
+                val api = FakeApi()
+                api.onRedeem = { deferredAnswer(answerUrl) }
+                val platform = FakeDeferredPlatform(DeferredKind.IOS)
+                val sdk = started(launchApp(api, platform, parameterLinks = option))
+                val received = collectLinks(sdk)
+                assertEquals(PastedLinkResult.FAILED, sdk.redeemPastedLink(COPIED), name)
+                advanceUntilIdle()
+                assertEquals(DeferredLinkStatus.FAILED, sdk.deferredLinkStatus.value, name)
+                assertTrue(received.isEmpty(), name)
+                assertTrue(platform.store.done, name)
+                sdk.dispose()
+            }
         }
-        assertTrue(api.redeems.isEmpty(), "no request")
-        assertEquals(PastedLinkResult.DELIVERED, sdk.redeemPastedLink(COPIED))
-        sdk.dispose()
     }
 
     @Test
-    fun aPastedLinkRedeemAnswerWhoseUrlIsNotASlugLinkIsRefused() = runTest {
-        val api = FakeApi()
-        api.onRedeem = { redeemed(url = "https://$HOST/product/42") }
-        val platform = FakeDeferredPlatform(DeferredKind.IOS)
-        val sdk = started(launchApp(api, platform, parameterLinks = keys))
-        val received = collectLinks(sdk)
-        assertEquals(PastedLinkResult.FAILED, sdk.redeemPastedLink(COPIED))
-        advanceUntilIdle()
-        assertEquals(DeferredLinkStatus.FAILED, sdk.deferredLinkStatus.value)
-        assertTrue(received.isEmpty())
-        assertTrue(platform.store.done)
-        sdk.dispose()
-    }
+    fun aMatchAnswerWithAPathLinkIsAcceptedWithOrWithoutTheOption() = runTest {
+        for (option in withAndWithoutTheOption) {
+            val api = FakeApi()
+            api.onMatch = { deferredAnswer("https://$HOST/product/42?id=7", matched = true) }
+            val platform = FakeDeferredPlatform(DeferredKind.IOS)
+            val sdk = launchApp(api, platform, matching = true, parameterLinks = option)
+            val received = collectLinks(sdk)
+            started(sdk)
 
-    @Test
-    fun aMatchAnswerWhoseUrlIsNotASlugLinkIsRefused() = runTest {
-        val api = FakeApi()
-        api.onMatch = { redeemed(url = "https://$HOST/product/42", matched = true) }
-        val platform = FakeDeferredPlatform(DeferredKind.IOS)
-        val sdk = launchApp(api, platform, matching = true, parameterLinks = keys)
-        val received = collectLinks(sdk)
-        started(sdk)
-        assertEquals(DeferredLinkStatus.FAILED, sdk.deferredLinkStatus.value)
-        assertEquals(1, api.matches.size)
-        assertTrue(received.isEmpty())
-        sdk.dispose()
+            assertEquals(DeferredLinkStatus.DELIVERED, sdk.deferredLinkStatus.value, "$option")
+            assertEquals(1, api.matches.size)
+            val link = received.single()
+            assertEquals("https://$HOST/product/42?id=7", link.url)
+            assertEquals("/product/42", link.routePath)
+            assertEquals(mapOf<String, Any?>("id" to "7"), link.payload)
+            assertTrue(link.isDeferred)
+            assertTrue(link.isProbabilisticMatch)
+            sdk.dispose()
+        }
     }
 
     @Test

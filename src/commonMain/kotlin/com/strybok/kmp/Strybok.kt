@@ -13,6 +13,8 @@ import com.strybok.kmp.internal.asciiLowercase
 import com.strybok.kmp.internal.createLinkBody
 import com.strybok.kmp.internal.deferredNeedsContext
 import com.strybok.kmp.internal.deferredSetup
+import com.strybok.kmp.internal.keyInUsePause
+import com.strybok.kmp.internal.newIdempotencyKey
 import com.strybok.kmp.internal.normalizeApiBaseUrl
 import com.strybok.kmp.internal.parseCreateLinkResponse
 import com.strybok.kmp.internal.parseAttestationError
@@ -54,7 +56,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Version reported with analytics events. */
-public const val STRYBOK_SDK_VERSION: String = "0.5.0"
+public const val STRYBOK_SDK_VERSION: String = "0.6.0"
 
 /** Returned by [Strybok.addListener]; call [cancel] to stop receiving links. */
 public fun interface Subscription {
@@ -85,7 +87,10 @@ public class Strybok internal constructor(
     allowedHosts: Set<String>,
     /** Time allowed for one attempt of a resolve or create-link request. */
     public val timeout: Duration,
-    /** Extra attempts after a timeout, network error or 5xx. 4xx answers are never retried. */
+    /**
+     * Extra attempts after a timeout, network error or 5xx, and for [createLink] after a
+     * `409 IDEMPOTENCY_KEY_IN_USE`. Other 4xx answers are never retried.
+     */
     public val maxRetries: Int,
     /** Pause before the first retry; doubles for each further retry. */
     public val retryDelay: Duration,
@@ -107,8 +112,9 @@ public class Strybok internal constructor(
     deferred: DeferredSetup = DeferredSetup(),
     /**
      * Links without an API call (path links and Firebase long links), off when `null`: see
-     * [ParameterLinks]. Without it only single-slug links are ours and resolving sends exactly
-     * what 0.4.0 sent. Deferred links are unaffected: they are always single-slug links.
+     * [ParameterLinks]. Without it only single-slug links are ours when they are tapped, and
+     * resolving sends exactly what 0.4.0 sent. A deferred link — restored from the install
+     * referrer or pasted — may be a path link or a long link either way (decision 0045).
      */
     public val parameterLinks: ParameterLinks? = null,
 ) {
@@ -142,9 +148,10 @@ public class Strybok internal constructor(
      *   link like any other; needs [platformContext]. **iOS:** enables [redeemPastedLink] — the
      *   SDK itself does nothing until the app hands over a string the person pasted — and, only
      *   together with [allowProbabilisticMatching], the automatic guess. Ignored on the JVM.
-     *   With `false` nothing is read, sent or stored. Reading a referrer is access to
-     *   information stored on the device: if the app asks for consent first, leave this `false`
-     *   and call [enableDeferredLinks] afterwards.
+     *   The link may be a stored link, a path link or a Firebase long link, with or without
+     *   [parameterLinks]. With `false` nothing is read, sent or stored. Reading a referrer is
+     *   access to information stored on the device: if the app asks for consent first, leave
+     *   this `false` and call [enableDeferredLinks] afterwards.
      * @param installReferrerSources Android only: the stores to ask when [deferredLinks] is on,
      *   in this order, e.g. `listOf(PlayInstallReferrerSource(context))`. Empty means the check
      *   ends at once with [DeferredLinkStatus.UNAVAILABLE].
@@ -162,7 +169,8 @@ public class Strybok internal constructor(
      *   (`https://my-app.strybok.link/?link=…`), and send the values of these payload keys with
      *   them. Copy `parameterLinks.payloadKeys` of the integration guide, e.g.
      *   `ParameterLinks(listOf("id", "lang"))`; see [ParameterLinks]. Without it only single-slug
-     *   links are ours and resolving sends exactly what 0.4.0 sent.
+     *   links are ours when they are tapped, and resolving sends exactly what 0.4.0 sent.
+     *   Deferred links follow the rules of this option either way.
      * @throws IllegalArgumentException when a value is out of range, or when [deferredLinks] is
      *   on for Android without a [platformContext]. ([ParameterLinks] checks its keys itself, in
      *   the same way.)
@@ -471,8 +479,10 @@ public class Strybok internal constructor(
      *
      * Creating is idempotent: the same content always returns the same active link, so
      * timeouts, network errors and 5xx answers are retried like for [resolve], and repeated
-     * taps on "Share" do not pile up links. Errors are thrown to the caller and never reach
-     * `onError`.
+     * taps on "Share" do not pile up links. Every attempt of one call sends the same random
+     * `Idempotency-Key`, so a retry after a lost answer, or while the first attempt still
+     * runs (`409 IDEMPOTENCY_KEY_IN_USE`, retried like a 5xx), gets the link of that attempt.
+     * Errors are thrown to the caller and never reach `onError`.
      *
      * Do not put personal data into [routePath] or [payload]: whoever receives the link can
      * read them.
@@ -528,17 +538,20 @@ public class Strybok internal constructor(
         } catch (e: NotJsonException) {
             throw preflightFailure("payload", e.message.orEmpty())
         }
+        // One key for this call and every attempt of it, the request sent again after a new
+        // attestation included, never for another call (decision 0037).
+        val idempotencyKey = newIdempotencyKey()
         val session = attestor?.let { attestationSession(it, key) }
         // Lazily, here and nowhere else: the first call attests, later ones reuse the token.
         var token = session?.token()
-        var response = sendCreateLink(key, token, body)
+        var response = sendCreateLink(key, token, body, idempotencyKey)
         if (session != null && token != null && response.attestationError()?.first == ATTESTATION_INVALID) {
             // The token expired, is used up or was refused: attest again and repeat the same
             // request, once. This does not count against maxRetries.
             val reason = response.attestationError()?.second
             session.discard(token)
             token = session.token() ?: throw StrybokAttestationFailedException(reason)
-            response = sendCreateLink(key, token, body)
+            response = sendCreateLink(key, token, body, idempotencyKey)
             // Refused as well: the next call starts with a new attestation.
             if (response.attestationError()?.first == ATTESTATION_INVALID) session.discard(token)
         }
@@ -555,6 +568,7 @@ public class Strybok internal constructor(
             }
             403 -> throw RouteNotAllowedException(routePath)
             429 -> throw StrybokRateLimitedException(parseRetryAfterSeconds(response.header("Retry-After")))
+            // 422 IDEMPOTENCY_KEY_REUSED included: one key with two bodies, which only a bug causes.
             400, 413, 422 -> {
                 val (message, issues) = parseValidationError(response.body)
                 throw StrybokValidationException(
@@ -565,8 +579,16 @@ public class Strybok internal constructor(
         }
     }
 
-    /** One create-link request with the usual retries; returns the first answer below 500. */
-    private suspend fun sendCreateLink(key: String, token: String?, body: String): HttpResponse {
+    /**
+     * One create-link request with the usual retries, `409 IDEMPOTENCY_KEY_IN_USE` included;
+     * returns the first other answer below 500.
+     */
+    private suspend fun sendCreateLink(
+        key: String,
+        token: String?,
+        body: String,
+        idempotencyKey: String,
+    ): HttpResponse {
         val request = HttpRequest(
             method = "POST",
             url = "$apiBaseUrl/v1/public/links",
@@ -574,12 +596,13 @@ public class Strybok internal constructor(
                 put("Content-Type", "application/json")
                 put("Accept", "application/json")
                 put("X-Strybok-Key", key)
+                put("Idempotency-Key", idempotencyKey)
                 if (token != null) put("X-Strybok-Attestation", token)
             },
             body = body,
             timeout = timeout,
         )
-        return send(request, null, "The create-link request timed out") { it }
+        return send(request, null, "The create-link request timed out", retryAnswer = ::keyInUsePause) { it }
     }
 
     private fun attestationSession(attestor: Attestor, key: String): AttestationSession {
@@ -642,7 +665,8 @@ public class Strybok internal constructor(
      * later; tapping it is the person's consent and shows no "Allow Paste" alert) or from a
      * paste action of your own. **The SDK never reads the pasteboard itself.**
      *
-     * When [text] is the link the person copied on the page before the App Store, the SDK
+     * When [text] is the link the person copied on the page before the App Store — a stored
+     * link, a path link or a Firebase long link, with or without [parameterLinks] — the SDK
      * exchanges the click id in it for the link and delivers it through [links] with
      * [ResolvedDeepLink.isDeferred] set — even if a normal link was delivered earlier in this
      * launch. Anything else is [PastedLinkResult.NOT_OURS]: no request is made and the string
@@ -712,20 +736,24 @@ public class Strybok internal constructor(
     // ---------------------------------------------------------------------------------------
 
     /**
-     * Sends [request], retrying after a timeout, a transport failure or a 5xx answer: up to
-     * [maxRetries] extra attempts, pausing [retryDelay] before the first retry and twice as
-     * long before each further one. Every other answer goes to [onAnswer], whose result or
-     * exception is final.
+     * Sends [request], retrying after a timeout, a transport failure, a 5xx answer or an answer
+     * for which [retryAnswer] gives the least pause before the next attempt: up to [maxRetries]
+     * extra attempts, pausing [retryDelay] before the first retry and twice as long before each
+     * further one (or that least pause, when it is longer). Every other answer goes to
+     * [onAnswer], whose result or exception is final.
      */
     private suspend fun <T> send(
         request: HttpRequest,
         url: String?,
         timeoutMessage: String,
+        retryAnswer: (HttpResponse) -> Duration? = { null },
         onAnswer: (HttpResponse) -> T,
     ): T {
         lateinit var lastError: StrybokException
+        var leastPause = Duration.ZERO
         for (attempt in 0..maxRetries) {
-            if (attempt > 0) delay(retryDelay * (1 shl (attempt - 1).coerceAtMost(16)))
+            if (attempt > 0) delay(maxOf(retryDelay * (1 shl (attempt - 1).coerceAtMost(16)), leastPause))
+            leastPause = Duration.ZERO
             checkNotDisposed()
             val response = try {
                 withTimeoutOrNull(timeout) { transport.execute(request) }
@@ -740,13 +768,17 @@ public class Strybok internal constructor(
                 lastError = StrybokNetworkException("Network error", url, e)
                 continue
             }
-            when {
-                response == null -> lastError = StrybokTimeoutException(timeoutMessage, url)
-                response.statusCode < 500 -> return onAnswer(response)
-                else -> lastError = StrybokServerException(
-                    "Unexpected status ${response.statusCode}", url, response.statusCode,
-                )
+            if (response == null) {
+                lastError = StrybokTimeoutException(timeoutMessage, url)
+                continue
             }
+            val pause = retryAnswer(response)
+            if (pause != null) {
+                leastPause = pause
+            } else if (response.statusCode < 500) {
+                return onAnswer(response)
+            }
+            lastError = StrybokServerException("Unexpected status ${response.statusCode}", url, response.statusCode)
         }
         throw lastError
     }

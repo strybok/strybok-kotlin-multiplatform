@@ -10,6 +10,8 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -54,9 +56,11 @@ class CreateLinkTest {
                 "Content-Type" to "application/json",
                 "Accept" to "application/json",
                 "X-Strybok-Key" to CLIENT_KEY,
+                "Idempotency-Key" to request.headers["Idempotency-Key"],
             ),
             request.headers,
         )
+        assertIsKey(request.headers["Idempotency-Key"])
         assertFalse(request.headers.keys.any { it.equals("Authorization", ignoreCase = true) })
         assertEquals(60.milliseconds, request.timeout)
         assertTrue(api.resolves.isEmpty())
@@ -464,6 +468,136 @@ class CreateLinkTest {
         }
     }
 
+    // --- Idempotency-Key (decision 0037) -------------------------------------------------------
+
+    @Test
+    fun sendsTheSameIdempotencyKeyOnEveryAttemptOfOneCall() = runTest {
+        var calls = 0
+        val api = creating {
+            when (++calls) {
+                1 -> HttpResponse(503, "")
+                2 -> awaitCancellation()
+                3 -> throw RuntimeException("connection reset")
+                else -> created()
+            }
+        }
+        sdk(api, maxRetries = 3).createLink("/product/42")
+        val keys = api.creates.map { it.headers["Idempotency-Key"] }
+        assertEquals(4, keys.size)
+        assertIsKey(keys.first())
+        assertEquals(1, keys.toSet().size)
+    }
+
+    @Test
+    fun sendsANewIdempotencyKeyWithEveryCallAlsoForTheSameContent() = runTest {
+        val api = FakeApi()
+        val sdk = sdk(api)
+        sdk.createLink("/product/42", title = "Red shoes")
+        sdk.createLink("/product/42", title = "Red shoes")
+        listOf(async { sdk.createLink("/a") }, async { sdk.createLink("/a") }).awaitAll()
+        val keys = api.creates.map { it.headers["Idempotency-Key"] }
+        assertEquals(4, keys.size)
+        keys.forEach { assertIsKey(it) }
+        assertEquals(4, keys.toSet().size)
+    }
+
+    @Test
+    fun keyInUse409IsRetriedWithTheSameKeyAndTheAnswerReturned() = runTest {
+        var calls = 0
+        val api = creating { if (++calls == 1) keyInUse() else created() }
+        assertEquals("Ab3dE9x", sdk(api).createLink("/product/42").slug)
+        assertEquals(2, api.creates.size)
+        assertEquals(api.creates[0].headers, api.creates[1].headers)
+        assertEquals(api.creates[0].body, api.creates[1].body)
+    }
+
+    @Test
+    fun theReplayedAnswerOfAnEarlierAttemptIsASuccess() = runTest {
+        for (status in listOf(201, 200)) {
+            var calls = 0
+            val api = creating {
+                if (++calls == 1) {
+                    HttpResponse(502, "")
+                } else {
+                    HttpResponse(status, created(status).body, mapOf("Idempotent-Replayed" to "true"))
+                }
+            }
+            assertEquals("link_9", sdk(api).createLink("/product/42").linkId)
+            assertEquals(1, api.creates.map { it.headers["Idempotency-Key"] }.toSet().size)
+        }
+    }
+
+    @Test
+    fun keyInUse409CountsAgainstMaxRetriesThenIsAServerError() = runTest {
+        val api = creating { keyInUse() }
+        val error = assertFailsWith<StrybokServerException> { sdk(api).createLink("/product/42") }
+        assertEquals(409, error.statusCode)
+        assertNull(error.url)
+        assertEquals(3, api.creates.size)
+        assertEquals(1, api.creates.map { it.headers["Idempotency-Key"] }.toSet().size)
+
+        var calls = 0
+        val mixed = creating { if (++calls == 1) HttpResponse(500, "") else keyInUse() }
+        val last = assertFailsWith<StrybokServerException> { sdk(mixed, maxRetries = 1).createLink("/product/42") }
+        assertEquals(409, last.statusCode)
+        assertEquals(2, mixed.creates.size)
+
+        val once = creating { keyInUse() }
+        assertFailsWith<StrybokServerException> { sdk(once, maxRetries = 0).createLink("/product/42") }
+        assertEquals(1, once.creates.size)
+    }
+
+    @Test
+    fun a409WithAnotherCodeOrNoneIsNotRetried() = runTest {
+        for (body in listOf(
+            """{"error":{"code":"CONFLICT","message":"No"}}""",
+            """{"error":{"code":42}}""",
+            """{"code":"IDEMPOTENCY_KEY_IN_USE"}""",
+            "IDEMPOTENCY_KEY_IN_USE",
+            "",
+        )) {
+            val api = creating { HttpResponse(409, body) }
+            val error = assertFailsWith<StrybokServerException> { sdk(api, maxRetries = 3).createLink("/product/42") }
+            assertEquals(409, error.statusCode, body)
+            assertEquals(1, api.creates.size, body)
+        }
+    }
+
+    @Test
+    fun thePauseAfterA409IsItsRetryAfterWhenLongerAtMost5Seconds() = runTest {
+        for ((retryAfter, pause) in listOf("2" to 2_000L, " 1 " to 1_000L, "3600" to 5_000L, "soon" to 100L, null to 100L)) {
+            val times = mutableListOf<Long>()
+            val api = creating {
+                times += currentTime
+                if (times.size == 1) keyInUse(retryAfter) else created()
+            }
+            sdk(api, retryDelay = 100.milliseconds).createLink("/product/42")
+            assertEquals(listOf(times[0], times[0] + pause), times, "Retry-After: $retryAfter")
+        }
+
+        // The usual pause wins when it is longer.
+        val times = mutableListOf<Long>()
+        val api = creating {
+            times += currentTime
+            if (times.size == 1) HttpResponse(503, "") else if (times.size == 2) keyInUse("1") else created()
+        }
+        sdk(api, retryDelay = 3.seconds).createLink("/product/42")
+        assertEquals(listOf(times[0], times[0] + 3_000L, times[0] + 9_000L), times)
+    }
+
+    @Test
+    fun keyReused422IsAValidationErrorAndIsNotRetried() = runTest {
+        val message =
+            "This Idempotency-Key was already used for a different request. Send a new key with every new request."
+        val api = creating {
+            HttpResponse(422, """{"error":{"code":"IDEMPOTENCY_KEY_REUSED","message":"$message"}}""")
+        }
+        val error = assertFailsWith<StrybokValidationException> { sdk(api, maxRetries = 3).createLink("/product/42") }
+        assertEquals(message, error.message)
+        assertTrue(error.issues.isEmpty())
+        assertEquals(1, api.creates.size)
+    }
+
     // --- errors --------------------------------------------------------------------------------
 
     @Test
@@ -576,6 +710,8 @@ class CreateLinkTest {
         assertTrue(api.creates.isEmpty())
         assertFalse(api.resolves.any { "X-Strybok-Key" in it.headers })
         assertFalse(api.eventRequests.any { "X-Strybok-Key" in it.headers })
+        assertFalse(api.resolves.any { "Idempotency-Key" in it.headers })
+        assertFalse(api.eventRequests.any { "Idempotency-Key" in it.headers })
         sdk.dispose()
     }
 
@@ -628,4 +764,19 @@ class CreateLinkTest {
         assertFailsWith<IllegalStateException> { sdk.createLink("/product/42") }
         assertEquals(1, api.creates.size)
     }
+}
+
+/** The answer of the service while an earlier request with the same key still runs (decision 0037). */
+private fun keyInUse(retryAfter: String? = "0"): HttpResponse = HttpResponse(
+    409,
+    """{"error":{"code":"IDEMPOTENCY_KEY_IN_USE","message":"A request with this Idempotency-Key is still """ +
+        """being processed. Send it again in a moment.","details":{"retryAfterSeconds":1}}}""",
+    retryAfter?.let { mapOf("Retry-After" to it) } ?: emptyMap(),
+)
+
+private val KEY = Regex("^\"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\"$")
+
+/** `Idempotency-Key` as `createLink` sends it: a lower-case random UUID v4 in quotes. */
+private fun assertIsKey(value: String?) {
+    assertTrue(value != null && KEY.matches(value), "not a quoted UUID v4: $value")
 }

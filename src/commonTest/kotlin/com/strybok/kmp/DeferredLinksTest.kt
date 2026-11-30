@@ -570,8 +570,9 @@ class DeferredLinksTest {
             "[]",
             // A link on a host that is not ours.
             """{"linkId":"l","appId":"a","routePath":"/x","url":"https://evil.example.com/promo42","deferred":true}""",
-            // Not a link at all.
-            """{"linkId":"l","appId":"a","routePath":"/x","url":"https://$HOST/a/b","deferred":true}""",
+            // Not a link at all, even by the rules of links without an API call (decision 0045).
+            """{"linkId":"l","appId":"a","routePath":"/x","url":"https://$HOST/a/../b","deferred":true}""",
+            """{"linkId":"l","appId":"a","routePath":"/x","url":"https://$HOST/favicon.ico","deferred":true}""",
             """{"linkId":"l","appId":"a","routePath":"/x","deferred":true}""",
             // Not marked as deferred.
             """{"linkId":"l","appId":"a","routePath":"/x","url":"https://$HOST/promo42"}""",
